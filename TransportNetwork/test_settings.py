@@ -1,7 +1,11 @@
-"""Isolated test database; never connects to the deployed PostgreSQL database."""
+"""Isolated test configuration; never connects to the production database."""
 
-from .settings import *  # noqa: F403
+from .settings import *
 
-SECRET_KEY = "gobus-tests-only"
+SECRET_KEY = "bus-booking-test-key"
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
+MAILERS = {
+    "default": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"},
+}
+# Fast hashing for test users only; production keeps Django's slow, secure default.
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]

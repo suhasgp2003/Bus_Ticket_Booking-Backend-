@@ -12,11 +12,22 @@ def _send_email(*, recipient, subject, body):
         return
 
     try:
-        sent = EmailMessage(subject=subject, body=body, to=[recipient]).send()
+        sent = EmailMessage(subject=subject, body=body, to=[recipient]).send(
+            fail_silently=False
+        )
         if sent != 1:
             logger.error("Email backend did not accept the notification")
     except Exception:
         logger.exception("Unable to send email notification")
+
+
+def _journey_line(booking):
+    bus = booking.trip.bus
+    return (
+        f"- {bus.bus_name} ({bus.bus_number}): {bus.origin} to {bus.destination}, "
+        f"{booking.trip.travel_date:%d %b %Y} at {bus.start_time:%H:%M}, "
+        f"seat {booking.seat.seat_number}"
+    )
 
 
 def send_account_created_email(user):
@@ -34,12 +45,7 @@ def send_account_created_email(user):
 
 def send_booking_confirmation_email(user, bookings):
     booking_details = "\n".join(
-        (
-            f"- {booking.bus.bus_name} ({booking.bus.bus_number}): "
-            f"{booking.bus.origin} to {booking.bus.destination}, "
-            f"seat {booking.seat.seat_number}, price {booking.bus.price}"
-        )
-        for booking in bookings
+        f"{_journey_line(booking)}, price {booking.price_paid}" for booking in bookings
     )
     _send_email(
         recipient=user.email,
@@ -54,14 +60,7 @@ def send_booking_confirmation_email(user, bookings):
 
 
 def send_booking_cancellation_email(user, bookings):
-    booking_details = "\n".join(
-        (
-            f"- {booking.bus.bus_name} ({booking.bus.bus_number}): "
-            f"{booking.bus.origin} to {booking.bus.destination}, "
-            f"seat {booking.seat.seat_number}"
-        )
-        for booking in bookings
-    )
+    booking_details = "\n".join(_journey_line(booking) for booking in bookings)
     _send_email(
         recipient=user.email,
         subject="Your bus booking has been cancelled",

@@ -158,6 +158,42 @@ React Router==7.18.3
    calls Brevo over HTTPS without installing another package. See
    [Brevo setup and verification](BREVO_SETUP.md) for deployment steps.
 
+   SMTP delivery failures are logged without failing a completed booking. The
+   timeout limits each SMTP network operation; confirmation email still runs
+   synchronously after the booking commits.
+
+   Render Free web services block outbound SMTP ports 25, 465, and 587
+   ([Render documentation](https://render.com/docs/free)). On that tier, use
+   `EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend` to keep
+   notifications in server logs. To deliver email to users on Render Free,
+   use the included Brevo HTTPS backend:
+
+   1. Create a [Brevo account](https://www.brevo.com/).
+   2. In Brevo, open **Settings > Senders, Domains, IPs > Senders**, add your
+      sender address, and complete verification. Authenticate your own domain
+      for production delivery. See [sender setup](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email).
+   3. Create an **API key** under **SMTP & API > API Keys** (not an SMTP key).
+      Make sure transactional sending is activated for your account.
+   4. In Render, open **bus-ticket-booking-backend-zbwn > Environment** and set:
+
+      ```env
+      EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend
+      BREVO_API_KEY=your-brevo-api-key
+      DEFAULT_FROM_EMAIL=your-verified-sender-address
+      BREVO_SENDER_NAME=Bus Ticket Booking
+      EMAIL_TIMEOUT=5
+      ```
+
+   5. Deploy these backend changes and save/redeploy the environment settings.
+      New account, booking, and cancellation notifications use the email address
+      stored on the user's account. SMTP credentials are not used by this backend.
+
+   An accepted API request does not guarantee inbox placement. Check Brevo's
+   transactional delivery logs and the recipient's spam folder if an email is
+   missing. Provider rejection or a timeout is logged in Render; bookings still
+   succeed. This backend does not queue or retry failed emails and supports
+   plain text or HTML messages without attachments.
+
 5. **Setup database**
    ```bash
    python manage.py makemigrations
@@ -324,8 +360,11 @@ This project demonstrates:
 
 ### Run Tests (Backend)
 ```bash
-python manage.py test bookings --settings=TransportNetwork.test_settings
+python manage.py test --settings=TransportNetwork.test_settings
 ```
+
+This runs against an isolated in-memory SQLite database. PostgreSQL-specific
+row locking still needs verification against a separate PostgreSQL test database.
 
 ### Run Linting (Frontend)
 ```bash

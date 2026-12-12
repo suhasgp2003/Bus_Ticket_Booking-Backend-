@@ -29,9 +29,33 @@ load_dotenv(BASE_DIR / ".env")
 SECRET_KEY = os.getenv('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = False
+# Off unless DEBUG=True is set in the environment (e.g. in your local .env).
+DEBUG = os.getenv('DEBUG', 'False').lower() == 'true'
 
-ALLOWED_HOSTS = ['bus-ticket-booking-backend-zbwn.onrender.com']
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv('ALLOWED_HOSTS', 'bus-ticket-booking-backend-zbwn.onrender.com').split(',')
+    if host.strip()
+]
+if DEBUG:
+    ALLOWED_HOSTS += ['localhost', '127.0.0.1']
+
+# Needed for Django admin form posts over HTTPS behind Render's proxy.
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        'CSRF_TRUSTED_ORIGINS', 'https://bus-ticket-booking-backend-zbwn.onrender.com'
+    ).split(',')
+    if origin.strip()
+]
+
+if not DEBUG:
+    # Render terminates TLS and forwards the original scheme in this header.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    # Start small; raise to 31536000 once HTTPS is confirmed working everywhere.
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', '3600'))
 
 
 # Application definition
@@ -49,18 +73,23 @@ INSTALLED_APPS = [
     'corsheaders',
 ]
 REST_FRAMEWORK = {
+    # Endpoints require login unless a view explicitly opts out (register, login, bus reads).
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ],
     'DEFAULT_AUTHENTICATION_CLASSES': [
             'rest_framework.authentication.TokenAuthentication',
-    ],        
+    ],
+    # Used by views with throttle_scope = 'auth' (login and register), per client IP.
+    'DEFAULT_THROTTLE_RATES': {
+        'auth': os.getenv('AUTH_THROTTLE_RATE', '5/min'),
+    },
 }
 
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
-    "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -136,7 +165,9 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+# Bus timetables are Indian local times, so "today" and "has this bus left yet?"
+# must be worked out in IST. Datetimes are still stored in UTC (USE_TZ = True).
+TIME_ZONE = 'Asia/Kolkata'
 
 USE_I18N = True
 
@@ -151,6 +182,27 @@ STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
+# Booking
+# Every bus runs daily; tickets can be booked from today up to this many days ahead.
+BOOKING_WINDOW_DAYS = int(os.getenv('BOOKING_WINDOW_DAYS', '60'))
+
+
+# Logging
+# Without this, Django only prints errors to the console when DEBUG=True, so
+# production 500 tracebacks never reached the Render logs.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler'},
+    },
+    'root': {'handlers': ['console'], 'level': 'WARNING'},
+    'loggers': {
+        'django': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+    },
+}
+
+
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
@@ -158,22 +210,15 @@ DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@busticketbooking.l
 MAILER_BACKEND = os.getenv(
     'EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend'
 )
+# Booking emails run after commit, but still before the HTTP response is sent.
+# Bound SMTP waits so an unreachable mail server cannot hold the worker forever.
+SMTP_TIMEOUT = float(os.getenv('EMAIL_TIMEOUT', '5'))
 
 MAILERS = {
     'default': {
         'BACKEND': MAILER_BACKEND,
     },
 }
-
-BREVO_API_KEY = os.getenv('BREVO_API_KEY', '')
-BREVO_SENDER_NAME = os.getenv('BREVO_SENDER_NAME', 'GoBus')
-
-if MAILER_BACKEND == 'bookings.email_backend.BrevoEmailBackend':
-    MAILERS['default']['OPTIONS'] = {
-        'api_key': BREVO_API_KEY,
-        'sender_name': BREVO_SENDER_NAME,
-        'timeout': float(os.getenv('EMAIL_TIMEOUT', '10')),
-    }
 
 if MAILER_BACKEND == 'django.core.mail.backends.smtp.EmailBackend':
     MAILERS['default']['OPTIONS'] = {
@@ -182,5 +227,11 @@ if MAILER_BACKEND == 'django.core.mail.backends.smtp.EmailBackend':
         'username': os.getenv('EMAIL_HOST_USER'),
         'password': os.getenv('EMAIL_HOST_PASSWORD'),
         'use_tls': os.getenv('EMAIL_USE_TLS', 'true').lower() == 'true',
-        'timeout': float(os.getenv('EMAIL_TIMEOUT', '10')),
+        'timeout': SMTP_TIMEOUT,
+    }
+elif MAILER_BACKEND == 'bookings.email_backend.BrevoEmailBackend':
+    MAILERS['default']['OPTIONS'] = {
+        'api_key': os.getenv('BREVO_API_KEY'),
+        'sender_name': os.getenv('BREVO_SENDER_NAME', 'GoBus'),
+        'timeout': SMTP_TIMEOUT,
     }
