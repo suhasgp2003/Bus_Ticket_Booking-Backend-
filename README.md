@@ -1,437 +1,213 @@
-# 🚌 Bus Ticket Booking System
+# 🚌 Bus Ticket Booking: Backend (Django REST API)
 
-A full-stack web application for booking bus tickets online. Features user authentication, real-time seat availability, and secure booking management.
+The REST API behind **GoBus**, a bus ticket booking app. Users search buses for a travel date, pick seats on a live seat map, book, and cancel. The API guarantees that a seat can never be sold twice for the same journey, even when two people book at the same moment.
 
-## 📌 Project Overview
-
-This is a **full-stack MERN-like application** (Django REST + React) that enables users to:
-- Browse available buses with routes and timings
-- View real-time seat availability
-- Book and cancel tickets
-- Manage personal bookings
-- User authentication and authorization
-
-## 🏗️ Architecture
+- **Live app:** https://bus-ticket-booking-react.vercel.app
+- **Live API:** https://bus-ticket-booking-backend-zbwn.onrender.com/api/buses/ (free tier: the first request after a while can take ~1 minute while the server wakes up)
+- **Frontend repo:** [Bus_Ticket_Booking-React-](https://github.com/suhasgp2003/Bus_Ticket_Booking-React-)
 
 ```
-┌─────────────────┐          ┌──────────────────┐
-│  React Frontend │◄────────►│  Django REST API │
-│  (Vite + Axios) │ (HTTP)   │  (PostgreSQL)    │
-└─────────────────┘          └──────────────────┘
+┌──────────────────────┐   HTTPS + Token auth   ┌───────────────────────┐
+│  React frontend      │ ─────────────────────► │  Django REST API      │
+│  (Vite, on Vercel)   │ ◄───────────────────── │  (on Render)          │
+└──────────────────────┘          JSON          └───────────┬───────────┘
+                                                            │
+                                                     ┌──────▼──────┐
+                                                     │ PostgreSQL  │
+                                                     └─────────────┘
 ```
 
-### Backend Structure
-- **Framework**: Django REST Framework
-- **Database**: PostgreSQL
-- **Authentication**: Token-based (Django REST Token Auth)
-- **CORS**: Enabled for frontend communication
+## Features
 
-### Frontend Structure
-- **Framework**: React 19
-- **Build Tool**: Vite
-- **HTTP Client**: Axios
-- **Routing**: React Router v7
-- **Styling**: Tailwind CSS
+- **Per-date booking:** every bus runs daily; users book seats for a specific travel date (today up to 60 days ahead). The same seat can be booked on different days.
+- **No double booking:** bookings for one bus on one date are serialised with a row lock, and a database constraint backs it up.
+- **Seat map per date:** each seat shows whether it is free on the chosen date; the bus list shows free-seat counts.
+- **Cancellation:** users cancel their own upcoming bookings; journeys that have already departed can't be booked or cancelled.
+- **Accounts:** registration with Django's password validators, token login, and rate limiting on both.
+- **Email notifications:** account creation, booking confirmation and cancellation. A failed email never fails a booking.
+- **Admin:** staff manage buses, trips and bookings in the Django admin; buses can also be managed through the API.
 
-## 🚀 Features
+## Data model
 
-### ✨ Core Features
-- **User Management**
-  - User registration and login
-  - Token-based authentication
-  - Personal booking history
-
-- **Bus Management**
-  - Browse available buses
-  - Filter by route, time, and price
-  - View bus features and seat types
-
-- **Seat Management**
-  - Real-time seat availability
-  - Window and aisle seat options
-  - Visual seat layout
-
-- **Booking System**
-  - Book multiple seats at once
-  - Atomic transactions (all-or-nothing)
-  - Prevent double-booking with database locks
-  - Cancel bookings and free up seats
-
-### 🔒 Advanced Features
-- **Transaction Safety**: Uses database transactions to prevent race conditions
-- **Concurrency Control**: `select_for_update()` ensures seat locking during booking
-- **Input Validation**: Comprehensive error handling for invalid requests
-- **Authorization**: Users can only view/manage their own bookings
-
-## 📊 Database Models
-
-```python
-Bus
-├── bus_name, bus_number (unique)
-├── origin, destination
-├── features, start_time, reach_time
-├── no_of_seats, price
-└── Related: seats, bookings
-
-Seat
-├── bus_id (FK → Bus)
-├── seat_number, row, column
-├── is_booked (Boolean)
-├── seat_type (Window/Aisle)
-└── Related: bookings
-
-Booking
-├── user_id (FK → User)
-├── bus_id (FK → Bus)
-├── seat_id (FK → Seat)
-└── booking_time (auto_now_add)
+```
+Bus ──< Seat                 a bus has fixed seats (generated when the bus is created)
+ │
+ └──< Trip ──< Booking >── Seat
+      (bus + travel_date)    Booking also links to the User and stores price_paid
 ```
 
-## 🛠️ Tech Stack
+| Model | Key fields | Rules enforced by the database |
+|---|---|---|
+| `Bus` | name, number, origin, destination, start/reach time, no_of_seats, price | `bus_number` is unique |
+| `Seat` | bus, seat_number, row, column, seat_type (window/aisle) | seat number unique per bus |
+| `Trip` | bus, travel_date | one trip per bus per day |
+| `Booking` | user, trip, seat, price_paid, booking_time | **one booking per seat per trip** |
 
-### Backend
-```
-Django==6.1.1
-djangorestframework==3.18.1
-django-cors-headers==4.9.0
-psycopg==3.3.5 (PostgreSQL driver)
-python-dotenv==1.2.3
-```
+Design decisions:
+- **Availability is derived, not stored.** A seat is booked on a date if a `Booking` row exists for that trip. There is no `is_booked` flag that could drift out of sync.
+- **Trips are created on demand.** The first booking for a bus on a date creates its `Trip`, inside the booking transaction.
+- **`price_paid` is a snapshot,** so changing a bus's fare doesn't rewrite past tickets.
+- **Bookings are protected** (`on_delete=PROTECT`): a bus with bookings can't be deleted by accident.
 
-### Frontend
-```
-React==19.2.8
-Vite==8.2.2
-Tailwind CSS==4.3.3
-Axios==1.20.0
-React Router==7.18.3
-```
+## How double booking is prevented
 
-## 📦 Installation
-
-### Prerequisites
-- Python 3.8+
-- Node.js 16+
-- PostgreSQL 12+
-
-### Backend Setup
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/suhasgp2003/Bus_Ticket_Booking-Backend-.git
-   cd Bus_Ticket_Booking-Backend-
-   ```
-
-2. **Create virtual environment**
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
-
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Configure environment variables**
-   ```bash
-   # Create .env file
-   touch .env
-   ```
-   ```env
-   DEBUG=True
-   SECRET_KEY=your-secret-key-here
-   DATABASE_URL=postgresql://user:password@localhost:5432/bus_booking
-   ALLOWED_HOSTS=localhost,127.0.0.1
-   ```
-
-   Email is written to the server console by default. For Brevo delivery on
-   Render, add these variables in the service's **Environment** settings:
-   ```env
-   EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend
-   BREVO_API_KEY=your-brevo-api-key
-   DEFAULT_FROM_EMAIL=your-verified-brevo-sender@example.com
-   BREVO_SENDER_NAME=GoBus
-   EMAIL_TIMEOUT=10
-   ```
-   Use a Brevo **API key**, which is different from an SMTP key. The backend
-   calls Brevo over HTTPS without installing another package. See
-   [Brevo setup and verification](BREVO_SETUP.md) for deployment steps.
-
-   SMTP delivery failures are logged without failing a completed booking. The
-   timeout limits each SMTP network operation; confirmation email still runs
-   synchronously after the booking commits.
-
-   Render Free web services block outbound SMTP ports 25, 465, and 587
-   ([Render documentation](https://render.com/docs/free)). On that tier, use
-   `EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend` to keep
-   notifications in server logs. To deliver email to users on Render Free,
-   use the included Brevo HTTPS backend:
-
-   1. Create a [Brevo account](https://www.brevo.com/).
-   2. In Brevo, open **Settings > Senders, Domains, IPs > Senders**, add your
-      sender address, and complete verification. Authenticate your own domain
-      for production delivery. See [sender setup](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email).
-   3. Create an **API key** under **SMTP & API > API Keys** (not an SMTP key).
-      Make sure transactional sending is activated for your account.
-   4. In Render, open **bus-ticket-booking-backend-zbwn > Environment** and set:
-
-      ```env
-      EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend
-      BREVO_API_KEY=your-brevo-api-key
-      DEFAULT_FROM_EMAIL=your-verified-sender-address
-      BREVO_SENDER_NAME=Bus Ticket Booking
-      EMAIL_TIMEOUT=5
-      ```
-
-   5. Deploy these backend changes and save/redeploy the environment settings.
-      New account, booking, and cancellation notifications use the email address
-      stored on the user's account. SMTP credentials are not used by this backend.
-
-   An accepted API request does not guarantee inbox placement. Check Brevo's
-   transactional delivery logs and the recipient's spam folder if an email is
-   missing. Provider rejection or a timeout is logged in Render; bookings still
-   succeed. This backend does not queue or retry failed emails and supports
-   plain text or HTML messages without attachments.
-
-5. **Setup database**
-   ```bash
-   python manage.py makemigrations
-   python manage.py migrate
-   python manage.py createsuperuser  # For admin panel
-   ```
-
-6. **Run the server**
-   ```bash
-   python manage.py runserver
-   ```
-   API will be available at `http://localhost:8000/`
-
-### Frontend Setup
-
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/suhasgp2003/Bus_Ticket_Booking-React-.git
-   cd Bus_Ticket_Booking-React-
-   ```
-
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
-
-3. **Configure API URL**
-   ```bash
-   # Create .env.local
-   VITE_API_URL=http://localhost:8000/api
-   ```
-
-4. **Run development server**
-   ```bash
-   npm run dev
-   ```
-   Frontend will be available at `http://localhost:5173/`
-
-## 🔌 API Endpoints
-
-### Authentication
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/auth/register/` | Register new user |
-| POST | `/api/auth/login/` | Login user |
-
-### Buses
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/buses/` | List all buses |
-| POST | `/api/buses/` | Create bus (Admin) |
-| GET | `/api/buses/{id}/` | Get bus details |
-| PUT | `/api/buses/{id}/` | Update bus |
-| DELETE | `/api/buses/{id}/` | Delete bus |
-
-### Bookings
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| POST | `/api/bookings/` | Create booking |
-| DELETE | `/api/bookings/cancel/` | Cancel booking |
-| GET | `/api/bookings/user/{user_id}/` | Get user's bookings |
-
-### Seats
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/seats/?bus_id=1` | Get bus seats |
-
-## 📝 Example API Usage
-
-### Register User
-```bash
-curl -X POST http://localhost:8000/api/auth/register/ \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "john_doe",
-    "email": "john@example.com",
-    "password": "secure_password"
-  }'
-```
-
-### Book Tickets
-```bash
-curl -X POST http://localhost:8000/api/bookings/ \
-  -H "Authorization: Token your_token_here" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "seats": [1, 2, 3]
-  }'
-```
-
-### Cancel Booking
-```bash
-curl -X DELETE http://localhost:8000/api/bookings/cancel/ \
-  -H "Authorization: Token your_token_here" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "seats": [1, 2]
-  }'
-```
-
-## 🎯 Key Implementation Highlights
-
-### 1. **Atomic Transactions**
 ```python
 with transaction.atomic():
-    seats = Seat.objects.select_for_update().filter(id__in=seat_ids)
-    # Book seats safely without race conditions
+    # Lock this bus's trip on this date: concurrent bookings for it queue here.
+    trip, _ = Trip.objects.select_for_update().get_or_create(bus=bus, travel_date=travel_date)
+    taken = Booking.objects.filter(trip=trip, seat_id__in=seat_ids)   # safe to check now
+    ...
+    Booking.objects.bulk_create([...])
 ```
 
-### 2. **Authorization**
-```python
-class BookingView(APIView):
-    permission_classes = [IsAuthenticated]
-    # Only authenticated users can book
-```
+1. The trip row lock makes concurrent requests for the same bus and date run one at a time, so the second request sees the first one's seats as taken and gets a clean `400`.
+2. If two requests create the trip at the same moment, the unique `(bus, travel_date)` constraint makes one of them fetch and lock the other's row instead.
+3. The unique `(trip, seat)` constraint is the final safety net: even a bug in the code above couldn't store two bookings for one seat.
 
-### 3. **Input Validation**
-```python
-# Validates duplicate seats, existence, and availability
-if len(seat_ids) != len(set(seat_ids)):
-    return Response({"error": "Duplicate seat IDs"})
-```
+A test fires two simultaneous requests against PostgreSQL to verify this (`ConcurrentBookingTests`).
 
-### 4. **CORS Integration**
-```python
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://localhost:3000",
-]
-```
+## API
 
-## 📚 Learning Outcomes
+Base URL: `/api/`. Authenticated endpoints need the header `Authorization: Token <token>`. Errors are returned as `{"error": "..."}`.
 
-This project demonstrates:
-- ✅ Full-stack web development
-- ✅ RESTful API design
-- ✅ Database modeling and relationships
-- ✅ Authentication and authorization
-- ✅ Transaction management & concurrency control
-- ✅ Frontend-backend integration
-- ✅ Error handling and validation
-- ✅ CORS and HTTP communication
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| POST | `/api/register/` | – | Create an account; returns `token` and `user_id` |
+| POST | `/api/login/` | – | Log in; returns `token` and `user_id` |
+| GET | `/api/buses/?date=YYYY-MM-DD` | – | Buses with `available_seats` on that date (default: today) |
+| GET | `/api/buses/{id}/?date=YYYY-MM-DD` | – | One bus with its seat map; each seat has `is_booked` for that date |
+| POST | `/api/buses/` | Staff | Create a bus (its seats are generated automatically) |
+| PUT / PATCH | `/api/buses/{id}/` | Staff | Update a bus (seat count can't change) |
+| DELETE | `/api/buses/{id}/` | Staff | Delete a bus (`409` if it has bookings) |
+| POST | `/api/booking/` | User | Book seats on one bus for one date |
+| DELETE | `/api/booking/cancel/` | User | Cancel your own bookings by booking ID |
+| GET | `/api/user/{user_id}/bookings/` | User | Your bookings, latest travel date first (`403` for anyone else's) |
 
-## 🐛 Known Limitations & Future Improvements
+### Examples
 
-### Current Limitations
-- [ ] Payment integration
-- [x] Email notifications for account creation, booking confirmation, and cancellation
-- [ ] Advanced filtering (date range, price range)
-- [ ] User reviews and ratings
-- [ ] Admin dashboard
-- [ ] Unit tests and integration tests
-- [ ] Deployment configuration
-
-### Planned Features
-- 🔄 Payment gateway (Razorpay/Stripe)
-- 📧 Email confirmations
-- 📊 Analytics dashboard
-- 🗺️ Map integration for routes
-- ⭐ User ratings and reviews
-- 📱 Mobile app
-
-## 🧪 Testing
-
-### Run Tests (Backend)
+Search buses for a date:
 ```bash
+curl "http://localhost:8000/api/buses/?date=2027-01-15"
+```
+
+Book two seats:
+```bash
+curl -X POST http://localhost:8000/api/booking/ \
+  -H "Authorization: Token <your-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"seats": [12, 13], "travel_date": "2027-01-15"}'
+```
+
+Cancel a booking:
+```bash
+curl -X DELETE http://localhost:8000/api/booking/cancel/ \
+  -H "Authorization: Token <your-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"bookings": [42]}'
+```
+
+Booking rules: all seats must be on the same bus; the date must be from today up to 60 days ahead; a bus that has already left today can't be booked. Taken seats return `400` with the seat numbers, for example `{"error": "Some seats are already booked.", "seats": ["S1"]}`.
+
+## Tech stack
+
+Python · Django 6.1 · Django REST Framework · PostgreSQL (psycopg 3) · django-cors-headers · WhiteNoise · Gunicorn · deployed on Render
+
+## Running locally
+
+Prerequisites: Python 3.12+ and PostgreSQL.
+
+```bash
+git clone https://github.com/suhasgp2003/Bus_Ticket_Booking.git
+cd Bus_Ticket_Booking
+
+python -m venv env
+env\Scripts\activate            # macOS/Linux: source env/bin/activate
+pip install -r requirements.txt
+```
+
+Create a PostgreSQL database, then a `.env` file next to `manage.py`:
+
+```env
+DEBUG=True
+SECRET_KEY=any-long-random-string
+DB_NAME=bus_booking_db
+DB_USER=postgres
+DB_PASSWORD=your-db-password
+DB_HOST=localhost
+DB_PORT=5432
+```
+
+```bash
+python manage.py migrate
+python manage.py createsuperuser     # to add buses in /admin/
+python manage.py runserver           # API at http://localhost:8000/api/
+```
+
+### Optional settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ALLOWED_HOSTS` | the Render host | Comma-separated hosts (`localhost` is added when `DEBUG=True`) |
+| `CSRF_TRUSTED_ORIGINS` | the Render URL | Needed for the admin behind HTTPS |
+| `BOOKING_WINDOW_DAYS` | `60` | How far ahead tickets can be booked |
+| `AUTH_THROTTLE_RATE` | `5/min` | Login/register attempts per IP |
+| `EMAIL_BACKEND` | console | Where emails go (see below) |
+
+### Email
+
+By default emails are printed to the server console. To send real email:
+
+- **SMTP:** set `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend` plus `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`.
+- **Brevo over HTTPS** (for hosts that block SMTP, such as Render's free tier): set `EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend`, `BREVO_API_KEY`, `DEFAULT_FROM_EMAIL` (a verified sender) and optionally `BREVO_SENDER_NAME`. See [BREVO_SETUP.md](BREVO_SETUP.md).
+
+`EMAIL_TIMEOUT` (default 5 seconds) caps each email call. Emails are sent only after the booking has committed, and failures are logged without affecting the booking.
+
+## Tests
+
+```bash
+# Fast, isolated: in-memory SQLite
 python manage.py test --settings=TransportNetwork.test_settings
+
+# Against PostgreSQL (uses the DB_* values from .env; creates and drops a separate test database).
+# This also runs the concurrent-booking tests, which need real row locks.
+python manage.py test --settings=TransportNetwork.test_settings_postgres
 ```
 
-This runs against an isolated in-memory SQLite database. PostgreSQL-specific
-row locking still needs verification against a separate PostgreSQL test database.
+The suite covers permissions, validation, booking and cancellation rules, per-date availability, database constraints, the data migration to trips, email failure handling, CORS, and query counts (guarding against N+1 queries).
 
-### Run Linting (Frontend)
-```bash
-npm run lint
+## Project structure
+
 ```
-
-## 📂 Project Structure
-
-### Backend
-```
-Bus_Ticket_Booking-Backend-/
-├── TransportNetwork/       # Project settings
-│   ├── settings.py
-│   ├── urls.py
-│   ├── wsgi.py
-│   └── asgi.py
-├── bookings/               # Main app
-│   ├── models.py          # DB Models: Bus, Seat, Booking
-│   ├── views.py           # API Views
-│   ├── serializers.py     # DRF Serializers
-│   ├── urls.py            # URL routing
-│   └── admin.py           # Admin configuration
+TransportNetwork/
+├── TransportNetwork/
+│   ├── settings.py               # Configuration, read from environment variables
+│   ├── test_settings.py          # SQLite settings for tests
+│   ├── test_settings_postgres.py # PostgreSQL settings for tests
+│   └── urls.py                   # /admin/ and /api/
+├── bookings/
+│   ├── models.py                 # Bus, Seat, Trip, Booking
+│   ├── views.py                  # API views (booking, cancellation, search)
+│   ├── serializers.py            # Request validation and response shapes
+│   ├── permissions.py            # Staff-only writes for buses
+│   ├── signals.py                # Generates seats when a bus is created
+│   ├── emails.py                 # Notification emails
+│   ├── email_backend.py          # Brevo HTTPS email backend
+│   ├── admin.py
+│   ├── migrations/
+│   └── test_*.py, tests.py       # Test suite
 ├── manage.py
 └── requirements.txt
 ```
 
-### Frontend
-```
-Bus_Ticket_Booking-React-/
-├── src/
-│   ├── components/        # React components
-│   ├── pages/            # Page components
-│   ├── services/         # API service layer
-│   ├── App.jsx
-│   └── main.jsx
-├── public/
-├── package.json
-├── vite.config.js
-└── tailwind.config.js
-```
+## Possible improvements
 
-## 🤝 Contributing
+- Payments (Razorpay/Stripe)
+- Pagination and server-side route filtering on the bus list
+- Background email queue (Celery/RQ) with retries
+- Token expiry and a logout endpoint
+- OpenAPI/Swagger documentation
+- CI pipeline running the tests on every push
 
-Contributions are welcome! Please follow these steps:
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+## Author
 
-## 📄 License
-
-This project is open source and available under the MIT License.
-
-## 👨‍💻 Author
-
-**Suhas GP**
-- GitHub: [@suhasgp2003](https://github.com/suhasgp2003)
-- Portfolio: [View all projects](https://github.com/suhasgp2003?tab=repositories)
-
-## 📞 Support
-
-For issues and questions:
-- Open an issue on GitHub
-- Check existing issues for solutions
-- Contact via email or GitHub profile
-
----
-
-**Made with ❤️ | Last Updated: 2026**
+**Suhas GP** · [GitHub @suhasgp2003](https://github.com/suhasgp2003)
