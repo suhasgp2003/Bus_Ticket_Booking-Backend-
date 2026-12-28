@@ -1,22 +1,39 @@
+"""Transactional emails.
+
+Views call the send_* functions after the database transaction commits. The
+message is built here from data already in memory and handed to Celery as plain
+strings, so the HTTP response doesn't wait for the mail provider; a worker sends
+it and retries network failures. Passing text rather than IDs also works for
+cancellations, whose bookings no longer exist by the time the worker runs.
+
+Without CELERY_BROKER_URL (local development, or before a worker is deployed),
+or if the broker can't be reached, the email is sent inline instead.
+"""
+
 import logging
 
-from django.core.mail import EmailMessage
+from django.conf import settings
+
+from .tasks import deliver_email, send_email_task
 
 
 logger = logging.getLogger(__name__)
 
 
 def _send_email(*, recipient, subject, body):
-    """Send a transactional email without interrupting a completed request."""
+    """Queue (or send) an email. Never raises: the request has already succeeded."""
     if not recipient:
         return
 
+    if settings.CELERY_BROKER_URL:
+        try:
+            send_email_task.delay(recipient, subject, body)
+            return
+        except Exception:
+            logger.exception("Could not queue email; sending it inline instead")
+
     try:
-        sent = EmailMessage(subject=subject, body=body, to=[recipient]).send(
-            fail_silently=False
-        )
-        if sent != 1:
-            logger.error("Email backend did not accept the notification")
+        deliver_email(recipient, subject, body)
     except Exception:
         logger.exception("Unable to send email notification")
 

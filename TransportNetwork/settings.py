@@ -12,6 +12,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
+
+import dj_database_url
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -40,7 +42,7 @@ ALLOWED_HOSTS = [
 if DEBUG:
     ALLOWED_HOSTS += ['localhost', '127.0.0.1']
 
-# Needed for Django admin form posts over HTTPS behind Render's proxy.
+# Needed for Django admin form posts over HTTPS behind the host's proxy.
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -49,8 +51,15 @@ CSRF_TRUSTED_ORIGINS = [
     if origin.strip()
 ]
 
+# Railway sets this on every service (e.g. gobus-api.up.railway.app), so its
+# domain is trusted without extra configuration.
+RAILWAY_PUBLIC_DOMAIN = os.getenv('RAILWAY_PUBLIC_DOMAIN', '').strip()
+if RAILWAY_PUBLIC_DOMAIN:
+    ALLOWED_HOSTS.append(RAILWAY_PUBLIC_DOMAIN)
+    CSRF_TRUSTED_ORIGINS.append(f'https://{RAILWAY_PUBLIC_DOMAIN}')
+
 if not DEBUG:
-    # Render terminates TLS and forwards the original scheme in this header.
+    # The hosting proxy terminates TLS and forwards the original scheme in this header.
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
@@ -129,16 +138,21 @@ WSGI_APPLICATION = 'TransportNetwork.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.getenv('DB_NAME'),
-        "USER": os.getenv('DB_USER'),
-        "PASSWORD": os.getenv('DB_PASSWORD'),
-        "HOST": os.getenv('DB_HOST'),
-        "PORT": os.getenv('DB_PORT','5432'),
+# DATABASE_URL (as provided by Railway's Postgres) takes precedence; otherwise
+# the separate DB_* variables are used, as in local development.
+if os.getenv('DATABASE_URL'):
+    DATABASES = {"default": dj_database_url.config()}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.getenv('DB_NAME'),
+            "USER": os.getenv('DB_USER'),
+            "PASSWORD": os.getenv('DB_PASSWORD'),
+            "HOST": os.getenv('DB_HOST'),
+            "PORT": os.getenv('DB_PORT','5432'),
+        }
     }
-}
 
 
 # Password validation
@@ -187,9 +201,25 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 BOOKING_WINDOW_DAYS = int(os.getenv('BOOKING_WINDOW_DAYS', '60'))
 
 
+# Background jobs (Celery + Redis)
+# With CELERY_BROKER_URL set (e.g. redis://localhost:6379/0), emails are queued
+# and sent by a Celery worker, so requests don't wait for the mail provider.
+# Unset, emails are sent inline after the transaction commits.
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', '')
+CELERY_TASK_IGNORE_RESULT = True  # fire-and-forget: no result backend needed
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# If Redis is down, give up on queueing quickly and send inline instead of
+# holding the request open.
+CELERY_BROKER_TRANSPORT_OPTIONS = {'socket_connect_timeout': 1}
+CELERY_TASK_PUBLISH_RETRY_POLICY = {
+    'max_retries': 1, 'interval_start': 0, 'interval_step': 0.2, 'interval_max': 0.2,
+}
+
+
 # Logging
 # Without this, Django only prints errors to the console when DEBUG=True, so
-# production 500 tracebacks never reached the Render logs.
+# production 500 tracebacks never reached the hosting logs.
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -210,8 +240,7 @@ DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@busticketbooking.l
 MAILER_BACKEND = os.getenv(
     'EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend'
 )
-# Booking emails run after commit, but still before the HTTP response is sent.
-# Bound SMTP waits so an unreachable mail server cannot hold the worker forever.
+# Caps each call to the mail server, whether made by the Celery worker or inline.
 SMTP_TIMEOUT = float(os.getenv('EMAIL_TIMEOUT', '5'))
 
 MAILERS = {

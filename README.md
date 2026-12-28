@@ -9,12 +9,12 @@ The REST API behind **GoBus**, a bus ticket booking app. Users search buses for 
 ```
 ┌──────────────────────┐   HTTPS + Token auth   ┌───────────────────────┐
 │  React frontend      │ ─────────────────────► │  Django REST API      │
-│  (Vite, on Vercel)   │ ◄───────────────────── │  (on Render)          │
-└──────────────────────┘          JSON          └───────────┬───────────┘
-                                                            │
-                                                     ┌──────▼──────┐
-                                                     │ PostgreSQL  │
-                                                     └─────────────┘
+│  (Vite, on Vercel)   │ ◄───────────────────── │  (on Railway)         │
+└──────────────────────┘          JSON          └──┬─────────────┬──────┘
+                                                   │             │ queue emails
+                                            ┌──────▼──────┐  ┌───▼───┐     ┌───────────────┐
+                                            │ PostgreSQL  │  │ Redis │ ◄── │ Celery worker │ ──► email
+                                            └─────────────┘  └───────┘     └───────────────┘
 ```
 
 ## Features
@@ -24,7 +24,7 @@ The REST API behind **GoBus**, a bus ticket booking app. Users search buses for 
 - **Seat map per date:** each seat shows whether it is free on the chosen date; the bus list shows free-seat counts.
 - **Cancellation:** users cancel their own upcoming bookings; journeys that have already departed can't be booked or cancelled.
 - **Accounts:** registration with Django's password validators, token login, and rate limiting on both.
-- **Email notifications:** account creation, booking confirmation and cancellation. A failed email never fails a booking.
+- **Background email notifications:** account creation, booking confirmation and cancellation are queued in Redis and sent by a Celery worker with automatic retries, so requests never wait for the mail provider. A failed email never fails a booking.
 - **Admin:** staff manage buses, trips and bookings in the Django admin; buses can also be managed through the API.
 
 ## Data model
@@ -110,7 +110,7 @@ Booking rules: all seats must be on the same bus; the date must be from today up
 
 ## Tech stack
 
-Python · Django 6.1 · Django REST Framework · PostgreSQL (psycopg 3) · django-cors-headers · WhiteNoise · Gunicorn · deployed on Render
+Python · Django 6.1 · Django REST Framework · PostgreSQL (psycopg 3) · Celery + Redis · django-cors-headers · WhiteNoise · Gunicorn · deployed on Railway
 
 ## Running locally
 
@@ -147,20 +147,69 @@ python manage.py runserver           # API at http://localhost:8000/api/
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ALLOWED_HOSTS` | the Render host | Comma-separated hosts (`localhost` is added when `DEBUG=True`) |
-| `CSRF_TRUSTED_ORIGINS` | the Render URL | Needed for the admin behind HTTPS |
+| `DATABASE_URL` | unset | Full Postgres URL; when set, it replaces the `DB_*` variables |
+| `ALLOWED_HOSTS` | the old Render host | Comma-separated hosts (`localhost` is added when `DEBUG=True`; Railway's `RAILWAY_PUBLIC_DOMAIN` is added automatically) |
+| `CSRF_TRUSTED_ORIGINS` | the old Render URL | Needed for the admin behind HTTPS (the Railway domain is added automatically) |
 | `BOOKING_WINDOW_DAYS` | `60` | How far ahead tickets can be booked |
 | `AUTH_THROTTLE_RATE` | `5/min` | Login/register attempts per IP |
 | `EMAIL_BACKEND` | console | Where emails go (see below) |
+| `CELERY_BROKER_URL` | unset | Redis URL for the email queue (see below); unset sends emails inline |
 
 ### Email
 
 By default emails are printed to the server console. To send real email:
 
 - **SMTP:** set `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend` plus `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`.
-- **Brevo over HTTPS** (for hosts that block SMTP, such as Render's free tier): set `EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend`, `BREVO_API_KEY`, `DEFAULT_FROM_EMAIL` (a verified sender) and optionally `BREVO_SENDER_NAME`. See [BREVO_SETUP.md](BREVO_SETUP.md).
+- **Brevo over HTTPS** (for hosts that block SMTP, such as Railway below the Pro plan): set `EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend`, `BREVO_API_KEY`, `DEFAULT_FROM_EMAIL` (a verified sender) and optionally `BREVO_SENDER_NAME`. See [BREVO_SETUP.md](BREVO_SETUP.md).
 
-`EMAIL_TIMEOUT` (default 5 seconds) caps each email call. Emails are sent only after the booking has committed, and failures are logged without affecting the booking.
+`EMAIL_TIMEOUT` (default 5 seconds) caps each email call.
+
+### Background emails (Celery + Redis)
+
+Calling the mail provider takes up to a few seconds, so it is kept out of the request:
+
+1. After the booking transaction commits (`transaction.on_commit`), the view builds the email text and puts it on a Redis queue. This takes milliseconds, and nothing is queued if the transaction rolls back.
+2. A Celery worker sends it. Network failures (timeouts, refused connections) are retried up to 5 times with exponential backoff; permanent errors such as a bad API key fail immediately and are logged.
+3. The task receives plain strings, not database IDs, so it still works for cancellations, whose bookings are already deleted when the worker runs.
+
+If Redis can't be reached, the email is sent inline instead (after a connect timeout of about a second), so it isn't lost. With `CELERY_BROKER_URL` unset, emails are always sent inline, which is handy for local development.
+
+To run the queue locally, start Redis (for example `docker run -p 6379:6379 redis`), add `CELERY_BROKER_URL=redis://localhost:6379/0` to `.env`, and start a worker next to `runserver`:
+
+```bash
+celery -A TransportNetwork worker -l info                 # macOS/Linux
+celery -A TransportNetwork worker -l info --pool=solo     # Windows
+```
+
+In production, run the same worker command as a separate process with the same environment variables as the web service.
+
+## Deploying on Railway
+
+One Railway project with four services; **web** and **worker** are both deployed from this repository:
+
+| Service | How to create | Settings |
+|---|---|---|
+| **Postgres** | New → Database → PostgreSQL | – |
+| **Redis** | New → Database → Redis | – |
+| **web** | New → GitHub repo | **Pre-deploy command:** `python manage.py migrate`<br>**Start command:** `python manage.py collectstatic --noinput && gunicorn TransportNetwork.wsgi --workers 2`<br>**Networking:** Generate Domain |
+| **worker** | New → GitHub repo (same repo) | **Start command:** `celery -A TransportNetwork worker -l info --concurrency 2`<br>No public domain |
+
+Variables for both **web** and **worker** (the `${{...}}` values are Railway references to the database services):
+
+```env
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+CELERY_BROKER_URL=${{Redis.REDIS_URL}}
+SECRET_KEY=a-long-random-string
+EMAIL_BACKEND=bookings.email_backend.BrevoEmailBackend
+BREVO_API_KEY=your-brevo-api-key
+DEFAULT_FROM_EMAIL=your-verified-sender@example.com
+```
+
+Notes:
+- The Python version comes from `.python-version`; dependencies from `requirements.txt`.
+- Gunicorn listens on the `PORT` Railway provides, and the service's Railway domain is added to `ALLOWED_HOSTS` automatically.
+- Railway blocks outbound SMTP below the Pro plan, so use the Brevo HTTPS backend there.
+- Railway's Free plan allows 3 services per project. To stay on it, either leave out Redis and the worker (unset `CELERY_BROKER_URL`: emails are sent inline), or drop the separate worker and start it inside the web service: `celery -A TransportNetwork worker -l info --concurrency 1 & gunicorn TransportNetwork.wsgi --workers 2`.
 
 ## Tests
 
@@ -173,7 +222,7 @@ python manage.py test --settings=TransportNetwork.test_settings
 python manage.py test --settings=TransportNetwork.test_settings_postgres
 ```
 
-The suite covers permissions, validation, booking and cancellation rules, per-date availability, database constraints, the data migration to trips, email failure handling, CORS, and query counts (guarding against N+1 queries).
+The suite covers permissions, validation, booking and cancellation rules, per-date availability, database constraints, the data migration to trips, email queueing, retries and failure handling, CORS, and query counts (guarding against N+1 queries).
 
 ## Project structure
 
@@ -181,6 +230,7 @@ The suite covers permissions, validation, booking and cancellation rules, per-da
 TransportNetwork/
 ├── TransportNetwork/
 │   ├── settings.py               # Configuration, read from environment variables
+│   ├── celery.py                 # Celery app (worker entry point)
 │   ├── test_settings.py          # SQLite settings for tests
 │   ├── test_settings_postgres.py # PostgreSQL settings for tests
 │   └── urls.py                   # /admin/ and /api/
@@ -190,20 +240,21 @@ TransportNetwork/
 │   ├── serializers.py            # Request validation and response shapes
 │   ├── permissions.py            # Staff-only writes for buses
 │   ├── signals.py                # Generates seats when a bus is created
-│   ├── emails.py                 # Notification emails
+│   ├── emails.py                 # Notification emails (queued, or inline fallback)
+│   ├── tasks.py                  # Celery task that sends an email, with retries
 │   ├── email_backend.py          # Brevo HTTPS email backend
 │   ├── admin.py
 │   ├── migrations/
 │   └── test_*.py, tests.py       # Test suite
 ├── manage.py
-└── requirements.txt
+├── requirements.txt
+└── .python-version               # Python version used by Railway's build
 ```
 
 ## Possible improvements
 
 - Payments (Razorpay/Stripe)
 - Pagination and server-side route filtering on the bus list
-- Background email queue (Celery/RQ) with retries
 - Token expiry and a logout endpoint
 - OpenAPI/Swagger documentation
 - CI pipeline running the tests on every push
