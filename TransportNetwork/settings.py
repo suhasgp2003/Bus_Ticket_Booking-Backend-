@@ -46,7 +46,7 @@ if DEBUG:
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
-        'CSRF_TRUSTED_ORIGINS', 'busticketbooking-backend-production.up.railway.app'
+        'CSRF_TRUSTED_ORIGINS', 'https://busticketbooking-backend-production.up.railway.app'
     ).split(',')
     if origin.strip()
 ]
