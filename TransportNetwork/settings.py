@@ -36,7 +36,7 @@ DEBUG = os.getenv('DEBUG', 'False').lower() == 'true'
 
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.getenv('ALLOWED_HOSTS', 'bus-ticket-booking-backend-zbwn.onrender.com').split(',')
+    for host in os.getenv('ALLOWED_HOSTS', 'busticketbooking-backend-production.up.railway.app').split(',')
     if host.strip()
 ]
 if DEBUG:
@@ -46,7 +46,7 @@ if DEBUG:
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
-        'CSRF_TRUSTED_ORIGINS', 'https://bus-ticket-booking-backend-zbwn.onrender.com'
+        'CSRF_TRUSTED_ORIGINS', 'busticketbooking-backend-production.up.railway.app'
     ).split(',')
     if origin.strip()
 ]
