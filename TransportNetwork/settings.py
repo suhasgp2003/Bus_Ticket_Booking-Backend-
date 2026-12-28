@@ -109,7 +109,8 @@ MIDDLEWARE = [
 
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
-    'https://bus-ticket-booking-react.vercel.app'
+    'https://bus-ticket-booking-react.vercel.app',
+    'https://busticketbooking-backend-production.up.railway.app',
 ]
 
 CORS_ALLOW_CREDENTIALS = True
