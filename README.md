@@ -3,7 +3,7 @@
 The REST API behind **GoBus**, a bus ticket booking app. Users search buses for a travel date, pick seats on a live seat map, book, and cancel. The API guarantees that a seat can never be sold twice for the same journey, even when two people book at the same moment.
 
 - **Live app:** https://bus-ticket-booking-react.vercel.app
-- **Live API:** https://bus-ticket-booking-backend-zbwn.onrender.com/api/buses/ (free tier: the first request after a while can take ~1 minute while the server wakes up)
+- **Live API:** https://busticketbooking-backend-production.up.railway.app/api
 - **Frontend repo:** [Bus_Ticket_Booking-React-](https://github.com/suhasgp2003/Bus_Ticket_Booking-React-)
 
 ```
